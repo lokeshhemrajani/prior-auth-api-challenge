@@ -6,7 +6,6 @@ correlation ID rather than persisted as submission attempts.
 """
 
 import uuid
-from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -27,22 +26,20 @@ from app.db.models import (
 from app.domain.enums import AuditAction, RequestStatus
 from app.logging import get_correlation_id
 from app.schemas.requests import RequestCreate
+from app.services.errors import ValidationIssue, WorkflowError
 from app.services.numbers import next_request_number
 
 SUBMISSION_WINDOW_DAYS = 365
 
 
-@dataclass(frozen=True)
-class ValidationIssue:
-    field: str
-    code: str
-    message: str
-
-
-class SubmissionRejected(Exception):
+class SubmissionRejected(WorkflowError):
     def __init__(self, issues: list[ValidationIssue]) -> None:
-        super().__init__("The prior authorization request was rejected.")
-        self.issues = issues
+        super().__init__(
+            status_code=422,
+            code="submission_rejected",
+            detail="Correct the listed fields and resubmit the request.",
+            issues=issues,
+        )
 
 
 def business_today(practice: Practice, now: datetime | None = None) -> date:

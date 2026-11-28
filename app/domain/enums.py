@@ -47,6 +47,7 @@ class AssignmentEndReason(StrEnum):
 
 class AuditAction(StrEnum):
     REQUEST_SUBMITTED = "request.submitted"
+    REQUEST_ASSIGNED = "request.assigned"
     REQUEST_CLAIMED = "request.claimed"
     REQUEST_REASSIGNED = "request.reassigned"
     REQUEST_DECIDED = "request.decided"

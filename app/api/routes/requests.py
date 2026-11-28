@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 from app.auth.dependencies import Principal, require_permission
 from app.auth.permissions import Permission
 from app.db.session import get_db
-from app.errors import FieldError, error_responses, problem_response
+from app.errors import error_responses, workflow_response
 from app.policies.requests import can_read_request
 from app.schemas.requests import (
     RequestCreate,
@@ -94,18 +94,7 @@ def create_request(
         request = submit_request(db, principal, payload)
     except SubmissionRejected as exc:
         _log_rejection(principal, payload, exc.issues)
-        return problem_response(
-            status=422,
-            title="Request submission rejected",
-            code="submission_rejected",
-            detail="Correct the listed fields and resubmit the request.",
-            errors=[
-                FieldError(
-                    field=issue.field, code=issue.code, message=issue.message
-                )
-                for issue in exc.issues
-            ],
-        )
+        return workflow_response(exc)
 
     db.commit()
     return request_detail(request, include_clinical_note=True)

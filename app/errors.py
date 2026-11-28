@@ -10,6 +10,7 @@ from pydantic import BaseModel
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.logging import get_correlation_id
+from app.services.errors import WorkflowError
 
 logger = logging.getLogger(__name__)
 
@@ -131,3 +132,16 @@ def error_responses(*statuses: int) -> dict[int | str, dict[str, Any]]:
         }
         for status in statuses
     }
+
+
+def workflow_response(exc: WorkflowError) -> JSONResponse:
+    return problem_response(
+        status=exc.status_code,
+        title=HTTPStatus(exc.status_code).phrase,
+        code=exc.code,
+        detail=exc.detail,
+        errors=[
+            FieldError(field=issue.field, code=issue.code, message=issue.message)
+            for issue in exc.issues
+        ],
+    )
