@@ -1,0 +1,136 @@
+"""Request submission and read schemas."""
+
+import re
+import uuid
+from datetime import date, datetime
+from typing import Self
+
+from pydantic import BaseModel, Field, field_validator, model_validator
+
+from app.domain.enums import (
+    DecisionOutcome,
+    ProcedureCodeSystem,
+    RequestStatus,
+)
+
+ICD10_PATTERN = re.compile(r"^[A-Z][0-9][A-Z0-9](?:\.[A-Z0-9]{1,4})?$")
+CPT_PATTERN = re.compile(r"^[0-9]{5}$")
+HCPCS_PATTERN = re.compile(r"^[A-Z][0-9]{4}$")
+
+
+class ProcedureCreate(BaseModel):
+    code_system: ProcedureCodeSystem
+    code: str = Field(min_length=1, max_length=10)
+    description: str | None = Field(default=None, max_length=300)
+    units: int = Field(ge=1, le=30, description="Number of units, between 1 and 30.")
+
+    @field_validator("code")
+    @classmethod
+    def normalize_code(cls, value: str) -> str:
+        return value.strip().upper()
+
+    @model_validator(mode="after")
+    def validate_code_format(self) -> Self:
+        if self.code_system == ProcedureCodeSystem.CPT:
+            if not CPT_PATTERN.fullmatch(self.code):
+                raise ValueError("CPT codes must be exactly five digits.")
+        elif not HCPCS_PATTERN.fullmatch(self.code):
+            raise ValueError("HCPCS codes must be one letter followed by four digits.")
+        return self
+
+
+class RequestCreate(BaseModel):
+    member_id: uuid.UUID
+    diagnosis_code: str = Field(min_length=3, max_length=10)
+    date_of_service: date
+    procedures: list[ProcedureCreate] = Field(min_length=1, max_length=50)
+    clinical_note: str | None = Field(default=None, max_length=20_000)
+
+    @field_validator("diagnosis_code")
+    @classmethod
+    def normalize_diagnosis(cls, value: str) -> str:
+        code = value.strip().upper()
+        if not ICD10_PATTERN.fullmatch(code):
+            raise ValueError(
+                "Diagnosis must be a valid ICD-10 code, for example J45.909."
+            )
+        return code
+
+    @field_validator("clinical_note")
+    @classmethod
+    def normalize_note(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        note = value.strip()
+        return note or None
+
+    @model_validator(mode="after")
+    def validate_unique_procedures(self) -> Self:
+        seen: set[tuple[ProcedureCodeSystem, str]] = set()
+        for procedure in self.procedures:
+            key = (procedure.code_system, procedure.code)
+            if key in seen:
+                raise ValueError(
+                    "Each procedure code may appear only once in a request."
+                )
+            seen.add(key)
+        return self
+
+
+class DecisionView(BaseModel):
+    outcome: DecisionOutcome
+    decision_reason: str | None
+    decided_at: datetime
+
+
+class ProcedureView(BaseModel):
+    id: uuid.UUID
+    code_system: ProcedureCodeSystem
+    code: str
+    description: str | None
+    units: int
+    decision: DecisionView | None
+
+
+class MemberView(BaseModel):
+    id: uuid.UUID
+    member_number: str
+    first_name: str
+    last_name: str
+
+
+class PracticeView(BaseModel):
+    id: uuid.UUID
+    name: str
+    timezone: str
+
+
+class CoverageView(BaseModel):
+    plan_name: str
+    payer_name: str
+    effective_date: date
+    termination_date: date | None
+
+
+class RequestSummary(BaseModel):
+    id: uuid.UUID
+    request_number: str
+    status: RequestStatus
+    diagnosis_code: str
+    date_of_service: date
+    submitted_at: datetime
+    member: MemberView
+    procedures: list[ProcedureView]
+
+
+class RequestDetail(RequestSummary):
+    practice: PracticeView
+    coverage: CoverageView | None
+    clinical_note: str | None
+
+
+class RequestPage(BaseModel):
+    items: list[RequestSummary]
+    limit: int
+    offset: int
+    has_more: bool

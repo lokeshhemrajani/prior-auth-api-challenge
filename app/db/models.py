@@ -209,6 +209,7 @@ class Coverage(Base):
 
     member: Mapped[Member] = relationship(back_populates="coverages")
     plan: Mapped[Plan] = relationship(back_populates="coverages")
+    requests: Mapped[list[PriorAuthRequest]] = relationship(back_populates="coverage")
 
     __table_args__ = (
         CheckConstraint(
@@ -274,6 +275,9 @@ class PriorAuthRequest(Base):
     submitted_by_user_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("users.id", ondelete="RESTRICT")
     )
+    coverage_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("coverages.id", ondelete="RESTRICT"), nullable=True, index=True
+    )
     diagnosis_code: Mapped[str] = mapped_column(String(10))
     date_of_service: Mapped[date] = mapped_column(Date)
     status: Mapped[RequestStatus] = mapped_column(
@@ -295,6 +299,7 @@ class PriorAuthRequest(Base):
     submitted_by: Mapped[User] = relationship(
         back_populates="submitted_requests", foreign_keys=[submitted_by_user_id]
     )
+    coverage: Mapped[Coverage | None] = relationship(back_populates="requests")
     procedures: Mapped[list[RequestedProcedure]] = relationship(
         back_populates="request", cascade="all, delete-orphan"
     )

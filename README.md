@@ -83,19 +83,22 @@ If your submission moves forward, we'll schedule a 45-minute session where you w
 
 ### Current status
 
-Phases 0 and 1 are complete:
+Phases 0–2 are complete:
 
 - FastAPI application skeleton and PostgreSQL session setup
-- Alembic migrations and the Phase 1 domain schema
+- Alembic migrations and the domain schema
 - `GET /health`, `GET /ready`, `GET /v1/me`
 - JSON logging, `X-Correlation-ID` middleware, and problem-detail errors
 - Fake HMAC-signed identity tokens and a permission catalog
 - Resource-level policies, including reviewer conflict-of-interest checks
+- Request submission with all filing-time validation
+- Structured rejection logs with correlation IDs
+- Member and provider read endpoints with explicit redaction
 - Idempotent synthetic seed data for users, practices, members, coverage, and conflicts
 - Docker Compose local stack
 - GitHub Actions CI for lint, type checking, migrations, tests, and container build
 
-Request submission, review, and admin workflows arrive in Phases 2 and 3.
+Review queues, claiming, decisions, and admin assignment arrive in Phase 3.
 
 ### Run with Docker
 
@@ -173,6 +176,51 @@ role. The user and role are loaded from the database on every request, so a
 stale token cannot keep permissions the user no longer has. The development
 endpoints return `404` when `ENVIRONMENT` is `production` or `staging`.
 
+### Request API
+
+| Method | Path | Who | Purpose |
+|---|---|---|---|
+| `POST` | `/v1/requests` | Provider | Submit a request for a linked member |
+| `GET` | `/v1/me/requests` | Member | List the caller's own requests |
+| `GET` | `/v1/me/requests/{id}` | Member | Own request detail, with internal fields redacted |
+| `GET` | `/v1/practice/requests` | Provider | List the practice's requests |
+| `GET` | `/v1/practice/requests/{id}` | Provider | Practice request detail |
+
+Example submission:
+
+```sh
+curl -s -X POST http://localhost:8000/v1/requests \
+  -H "Authorization: Bearer <provider-token>" \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "member_id": "<seeded-member-id>",
+    "diagnosis_code": "J45.909",
+    "date_of_service": "2026-12-15",
+    "procedures": [
+      {"code_system": "cpt", "code": "99213", "units": 2}
+    ],
+    "clinical_note": "Persistent asthma, well controlled."
+  }'
+```
+
+Filing rules enforced before anything is stored:
+
+- The member must exist and be linked to the submitting provider's practice.
+- The date of service cannot be in the past or more than 365 days in the
+  future, evaluated in the practice's timezone.
+- The member must have active coverage on the date of service.
+- Each procedure must use a valid CPT or HCPCS code with 1–30 units.
+- Procedure codes cannot repeat within one request.
+- Diagnosis must be a plausible ICD-10 code.
+- Clinical notes are optional, text-only, and capped at 20,000 characters.
+
+All validation errors are returned together as problem-detail `errors`, each
+with the exact field, a stable code, and a human-readable message. Rejections
+are also written to the structured log as `request_submission_rejected` with
+the correlation ID, actor, practice, request summary, and errors. Clinical note
+content is never written to logs. There is no `submission_attempts` table in the
+MVP.
+
 ### Roles and permissions
 
 Permissions are capabilities, not role checks. New user groups, such as
@@ -205,7 +253,8 @@ are enforced separately in the workflow services added in later phases.
 - `payers`, `plans`, `coverages` — dated insurance coverage per member.
 - `reviewer_profiles` — nurse or physician reviewer details.
 - `reviewer_patient_relationships` — absolute conflict-of-interest data.
-- `prior_auth_requests` — request header, human-readable number, status.
+- `prior_auth_requests` — request header, human-readable number, status, and the
+  coverage that was active on the date of service.
 - `requested_procedures` — CPT/HCPCS code and 1–30 units per procedure.
 - `clinical_notes` — internal, text-only clinical note.
 - `request_assignments` — reviewer ownership history, one active at a time.
@@ -271,5 +320,15 @@ PostgreSQL           storage
   internal UUID; generation is added with submission in Phase 2.
 - **No retro review:** requests for past dates of service are rejected rather
   than routed elsewhere.
+- **Submission window:** the 365-day limit is inclusive; a request exactly 365
+  days out is accepted, 366 days is rejected.
+- **Coverage snapshot:** the active coverage found at submission is recorded on
+  the request so later coverage changes do not rewrite history.
+- **Rejection audit trail:** failed submissions are structured logs, not rows.
+  They carry the correlation ID returned to the caller and the exact field
+  errors, which supports the support desk without a submission-attempt table.
+- **Redaction:** member responses never include clinical notes. Provider
+  responses include the note the office submitted. Reviewer internal notes are
+  never serialized by member or provider endpoints.
 
 

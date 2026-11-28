@@ -11,13 +11,6 @@ from app.db.base import Base
 from app.db.session import get_db
 from app.main import app
 
-TEST_ENGINE = create_engine(
-    "sqlite+pysqlite://",
-    connect_args={"check_same_thread": False},
-    poolclass=StaticPool,
-)
-Base.metadata.create_all(TEST_ENGINE)
-
 
 @pytest.fixture
 def client() -> Iterator[TestClient]:
@@ -28,17 +21,18 @@ def client() -> Iterator[TestClient]:
 
 @pytest.fixture
 def db() -> Iterator[Session]:
-    """Provide a session whose work is rolled back after each test."""
-    connection = TEST_ENGINE.connect()
-    transaction = connection.begin()
-    session = Session(bind=connection, expire_on_commit=False)
+    """Give each test a fresh in-memory database."""
+    engine = create_engine(
+        "sqlite+pysqlite://",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    Base.metadata.create_all(engine)
     try:
-        yield session
+        with Session(engine, expire_on_commit=False) as session:
+            yield session
     finally:
-        session.close()
-        if transaction.is_active:
-            transaction.rollback()
-        connection.close()
+        engine.dispose()
 
 
 @pytest.fixture

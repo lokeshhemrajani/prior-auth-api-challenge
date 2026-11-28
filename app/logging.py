@@ -30,6 +30,9 @@ class JsonFormatter(logging.Formatter):
         correlation_id = get_correlation_id()
         if correlation_id is not None:
             payload["correlation_id"] = correlation_id
+        extra_fields = getattr(record, "extra_fields", None)
+        if isinstance(extra_fields, dict):
+            payload.update(extra_fields)
         if record.exc_info:
             payload["exception"] = self.formatException(record.exc_info)
         return json.dumps(payload, default=str)
