@@ -1,0 +1,53 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: prior_auth
+          POSTGRES_PASSWORD: prior_auth
+          POSTGRES_DB: prior_auth
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U prior_auth -d prior_auth"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      DATABASE_URL: postgresql+psycopg://prior_auth:prior_auth@localhost:5432/prior_auth
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -e ".[dev]"
+
+      - name: Lint
+        run: ruff check .
+
+      - name: Type check
+        run: mypy app
+
+      - name: Run migrations
+        run: alembic upgrade head
+
+      - name: Test
+        run: pytest
+
+      - name: Build container
+        run: docker build -t prior-auth-api .

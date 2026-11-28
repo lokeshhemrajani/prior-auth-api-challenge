@@ -76,3 +76,103 @@ Your README should include:
 ## What happens next
 
 If your submission moves forward, we'll schedule a 45-minute session where you walk us through your code and make a small change to it live. Please be ready to explain any line in the repo.
+
+---
+
+## Implementation notes
+
+### Current status
+
+Phase 0 is complete:
+
+- FastAPI application skeleton
+- PostgreSQL + SQLAlchemy session setup
+- Alembic migration scaffold
+- `GET /health` and `GET /ready`
+- JSON logging and `X-Correlation-ID` middleware
+- RFC 7807-style problem-detail errors
+- Docker Compose local stack
+- GitHub Actions CI for lint, type checking, migrations, tests, and container build
+
+### Run with Docker
+
+Prerequisite: Docker Desktop or another Docker engine with Compose.
+
+```sh
+docker compose up --build
+```
+
+The API is available at <http://localhost:8000>. Interactive docs are at
+<http://localhost:8000/docs> and the OpenAPI document is at
+<http://localhost:8000/openapi.json>.
+
+PostgreSQL is exposed on host port `5433` to avoid conflicting with a local
+PostgreSQL install. The application container connects to the database over the
+Compose network.
+
+Check readiness:
+
+```sh
+curl http://localhost:8000/health
+curl http://localhost:8000/ready
+```
+
+Stop the stack:
+
+```sh
+docker compose down
+```
+
+### Run locally without Docker
+
+Prerequisite: Python 3.12+ and a running PostgreSQL instance.
+
+```sh
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -e ".[dev]"
+
+cp .env.example .env
+# Edit DATABASE_URL if your PostgreSQL connection differs.
+
+alembic upgrade head
+uvicorn app.main:app --reload
+```
+
+### Checks
+
+```sh
+ruff check .
+mypy app
+pytest
+```
+
+### Configuration
+
+Environment variables are read from `.env` or the process environment:
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `APP_NAME` | `prior-auth-api` | Service name |
+| `APP_VERSION` | `0.1.0` | Service version |
+| `ENVIRONMENT` | `local` | Deployment environment |
+| `DATABASE_URL` | `postgresql+psycopg://prior_auth:prior_auth@localhost:5433/prior_auth` | PostgreSQL connection |
+| `LOG_LEVEL` | `INFO` | Application log level |
+
+### Phase 0 architecture
+
+```text
+HTTP client
+   ↓
+FastAPI              routes, validation, auth, problem-detail errors
+   ↓
+SQLAlchemy           ORM, transactions, SQL generation
+   ↓
+psycopg              PostgreSQL driver
+   ↓
+PostgreSQL           storage
+```
+
+The domain tables and feature endpoints are added in later phases. Phase 0
+intentionally contains only the application foundation.
+
