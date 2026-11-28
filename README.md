@@ -83,16 +83,19 @@ If your submission moves forward, we'll schedule a 45-minute session where you w
 
 ### Current status
 
-Phase 0 is complete:
+Phases 0 and 1 are complete:
 
-- FastAPI application skeleton
-- PostgreSQL + SQLAlchemy session setup
-- Alembic migration scaffold
-- `GET /health` and `GET /ready`
-- JSON logging and `X-Correlation-ID` middleware
-- RFC 7807-style problem-detail errors
+- FastAPI application skeleton and PostgreSQL session setup
+- Alembic migrations and the Phase 1 domain schema
+- `GET /health`, `GET /ready`, `GET /v1/me`
+- JSON logging, `X-Correlation-ID` middleware, and problem-detail errors
+- Fake HMAC-signed identity tokens and a permission catalog
+- Resource-level policies, including reviewer conflict-of-interest checks
+- Idempotent synthetic seed data for users, practices, members, coverage, and conflicts
 - Docker Compose local stack
 - GitHub Actions CI for lint, type checking, migrations, tests, and container build
+
+Request submission, review, and admin workflows arrive in Phases 2 and 3.
 
 ### Run with Docker
 
@@ -108,7 +111,16 @@ The API is available at <http://localhost:8000>. Interactive docs are at
 
 PostgreSQL is exposed on host port `5433` to avoid conflicting with a local
 PostgreSQL install. The application container connects to the database over the
-Compose network.
+Compose network. Migrations run automatically when the app container starts.
+
+Seed the synthetic data once the database is up:
+
+```sh
+python -m app.seed
+```
+
+The seed is idempotent. It prints every seeded user, their ID, and a development
+bearer token.
 
 Check readiness:
 
@@ -136,8 +148,69 @@ cp .env.example .env
 # Edit DATABASE_URL if your PostgreSQL connection differs.
 
 alembic upgrade head
+python -m app.seed
 uvicorn app.main:app --reload
 ```
+
+### Using the fake identity
+
+In local environments, `POST /v1/dev/tokens` exchanges a seeded user ID for a
+token. `GET /v1/dev/users` lists the seeded users.
+
+```sh
+curl -s http://localhost:8000/v1/dev/users
+
+curl -s -X POST http://localhost:8000/v1/dev/tokens \
+  -H 'Content-Type: application/json' \
+  -d '{"user_id":"<seeded-user-id>"}'
+
+curl -s http://localhost:8000/v1/me \
+  -H "Authorization: Bearer <access_token>"
+```
+
+The token is an opaque HMAC-signed payload containing the identity subject and
+role. The user and role are loaded from the database on every request, so a
+stale token cannot keep permissions the user no longer has. The development
+endpoints return `404` when `ENVIRONMENT` is `production` or `staging`.
+
+### Roles and permissions
+
+Permissions are capabilities, not role checks. New user groups, such as
+auditors, can be added by granting existing permissions.
+
+| Permission | Member | Provider | Reviewer | Admin |
+|---|---:|---:|---:|---:|
+| `me:read` | ✓ | ✓ | ✓ | ✓ |
+| `requests:submit` | | ✓ | | ✓ |
+| `requests:read:own` | ✓ | | | ✓ |
+| `requests:read:practice` | | ✓ | | ✓ |
+| `requests:read:assigned` | | | ✓ | ✓ |
+| `requests:read:all` | | | | ✓ |
+| `queue:read` | | | ✓ | ✓ |
+| `requests:claim` | | | ✓ | ✓ |
+| `requests:decide` | | | ✓ | ✓ |
+| `requests:assign` | | | | ✓ |
+
+Route guards enforce permissions. Separate resource policies answer questions
+such as "is this the member's own request?", "does this provider belong to the
+submitting practice?", and "is this reviewer conflicted?". Business invariants
+are enforced separately in the workflow services added in later phases.
+
+### Data model
+
+- `users` — identity subject, email, role, optional practice.
+- `practices` — name and IANA timezone used for business-date validation.
+- `members` — demographics and optional member-portal user.
+- `patient_practice_links` — which practices may submit for which members.
+- `payers`, `plans`, `coverages` — dated insurance coverage per member.
+- `reviewer_profiles` — nurse or physician reviewer details.
+- `reviewer_patient_relationships` — absolute conflict-of-interest data.
+- `prior_auth_requests` — request header, human-readable number, status.
+- `requested_procedures` — CPT/HCPCS code and 1–30 units per procedure.
+- `clinical_notes` — internal, text-only clinical note.
+- `request_assignments` — reviewer ownership history, one active at a time.
+- `procedure_decisions` — per-procedure outcome, reason, and deciding user.
+- `audit_events` — append-only who/what/when trail with correlation ID.
 
 ### Checks
 
@@ -146,6 +219,10 @@ ruff check .
 mypy app
 pytest
 ```
+
+The test suite uses SQLite for fast unit and policy tests. Migrations and
+PostgreSQL-specific behavior are exercised in CI against PostgreSQL 16, and
+`alembic check` can be used to detect model/migration drift.
 
 ### Configuration
 
@@ -158,13 +235,17 @@ Environment variables are read from `.env` or the process environment:
 | `ENVIRONMENT` | `local` | Deployment environment |
 | `DATABASE_URL` | `postgresql+psycopg://prior_auth:prior_auth@localhost:5433/prior_auth` | PostgreSQL connection |
 | `LOG_LEVEL` | `INFO` | Application log level |
+| `AUTH_SECRET` | `dev-only-change-me` | Fake identity signing secret; replace outside local development |
+| `AUTH_TOKEN_TTL_SECONDS` | `86400` | Token lifetime in seconds |
 
-### Phase 0 architecture
+### Architecture
 
 ```text
 HTTP client
    ↓
 FastAPI              routes, validation, auth, problem-detail errors
+   ↓
+permissions/policies route capabilities and per-resource access
    ↓
 SQLAlchemy           ORM, transactions, SQL generation
    ↓
@@ -173,6 +254,22 @@ psycopg              PostgreSQL driver
 PostgreSQL           storage
 ```
 
-The domain tables and feature endpoints are added in later phases. Phase 0
-intentionally contains only the application foundation.
+### Assumptions and decisions
+
+- **Fake identity:** tokens are HMAC-signed subjects, not JWTs. The database is
+  authoritative for role and active status.
+- **Conflict of interest is absolute:** a reviewer with a treating relationship
+  is blocked from claiming, assigning to, and deciding that member's request.
+  Admins are subject to the same conflict check when they decide.
+- **Roles vs. permissions:** routes check capabilities so future roles such as
+  auditors do not require changes to every endpoint.
+- **Enumerations:** stored as constrained strings rather than PostgreSQL enum
+  types, so adding a value is a normal migration.
+- **Timezones:** all persisted timestamps are timezone-aware UTC. The practice
+  timezone is data used to interpret the date of service, not a storage concern.
+- **Request numbers:** human-readable numbers are stored separately from the
+  internal UUID; generation is added with submission in Phase 2.
+- **No retro review:** requests for past dates of service are rejected rather
+  than routed elsewhere.
+
 

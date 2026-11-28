@@ -9,5 +9,8 @@ def test_openapi_is_available(client: TestClient) -> None:
     assert schema["info"]["title"] == "prior-auth-api"
     assert "/health" in schema["paths"]
     assert "/ready" in schema["paths"]
+    assert "/v1/me" in schema["paths"]
+    assert "/v1/dev/users" in schema["paths"]
     assert "ProblemDetail" in schema["components"]["schemas"]
     assert "FieldError" in schema["components"]["schemas"]
+    assert "HTTPBearer" in schema["components"]["securitySchemes"]

@@ -20,6 +20,8 @@ services:
     environment:
       DATABASE_URL: postgresql+psycopg://prior_auth:prior_auth@db:5432/prior_auth
       LOG_LEVEL: INFO
+      AUTH_SECRET: dev-only-change-me
+      AUTH_TOKEN_TTL_SECONDS: 86400
     ports:
       - "8000:8000"
     depends_on:
