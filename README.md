@@ -83,7 +83,7 @@ If your submission moves forward, we'll schedule a 45-minute session where you w
 
 ### Current status
 
-Phases 0–2 are complete:
+Phases 0–3 are complete:
 
 - FastAPI application skeleton and PostgreSQL session setup
 - Alembic migrations and the domain schema
@@ -94,11 +94,16 @@ Phases 0–2 are complete:
 - Request submission with all filing-time validation
 - Structured rejection logs with correlation IDs
 - Member and provider read endpoints with explicit redaction
+- Reviewer queue with opaque cursor pagination, oldest first
+- Claiming with row-level locking and one active assignment per request
+- Per-procedure decisions, including partial approvals
+- Admin assignment and reassignment with a required override reason
+- Audit events for claims, assignments, reassignments, and decisions
 - Idempotent synthetic seed data for users, practices, members, coverage, and conflicts
 - Docker Compose local stack
 - GitHub Actions CI for lint, type checking, migrations, tests, and container build
 
-Review queues, claiming, decisions, and admin assignment arrive in Phase 3.
+Notifications and partner-facing idempotency remain wishlist items.
 
 ### Run with Docker
 
@@ -185,6 +190,13 @@ endpoints return `404` when `ENVIRONMENT` is `production` or `staging`.
 | `GET` | `/v1/me/requests/{id}` | Member | Own request detail, with internal fields redacted |
 | `GET` | `/v1/practice/requests` | Provider | List the practice's requests |
 | `GET` | `/v1/practice/requests/{id}` | Provider | Practice request detail |
+| `GET` | `/v1/review/queue` | Reviewer | Unclaimed, non-conflicted requests oldest first |
+| `POST` | `/v1/review/queue/{id}/claim` | Reviewer | Claim an open request |
+| `GET` | `/v1/review/requests/{id}` | Reviewer, Admin | Assigned request with internal fields |
+| `POST` | `/v1/review/requests/{id}/decisions` | Reviewer, Admin | Decide every procedure on a request |
+| `GET` | `/v1/admin/requests` | Admin | List every request, newest first |
+| `GET` | `/v1/admin/requests/{id}` | Admin | Any request with internal fields |
+| `POST` | `/v1/admin/requests/{id}/assignment` | Admin | Assign or reassign an open request |
 
 Example submission:
 
@@ -220,6 +232,70 @@ are also written to the structured log as `request_submission_rejected` with
 the correlation ID, actor, practice, request summary, and errors. Clinical note
 content is never written to logs. There is no `submission_attempts` table in the
 MVP.
+
+### Review workflow
+
+The queue returns requests with status `submitted` and no active assignment.
+Requests for members in the reviewer's conflict list are omitted. Results are
+ordered by `submitted_at` ascending with the request ID as a tiebreaker. Pass the
+opaque `next_cursor` back as `cursor`; invalid cursors return a `422`
+`invalid_cursor` problem detail.
+
+```sh
+curl -s 'http://localhost:8000/v1/review/queue?limit=20' \
+  -H "Authorization: Bearer <reviewer-token>"
+
+curl -s -X POST http://localhost:8000/v1/review/queue/<request-id>/claim \
+  -H "Authorization: Bearer <reviewer-token>"
+```
+
+Claiming locks the request row, verifies the reviewer is not conflicted, and
+creates the single active assignment. A second claim returns `409`
+`request_not_claimable`. Reviewers can only read requests they have been
+assigned; admins can read any request.
+
+Decisions cover every procedure on the request in one submission:
+
+```sh
+curl -s -X POST http://localhost:8000/v1/review/requests/<request-id>/decisions \
+  -H "Authorization: Bearer <reviewer-token>" \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "decisions": [
+      {"request_procedure_id": "<procedure-id>", "outcome": "approved"},
+      {
+        "request_procedure_id": "<other-procedure-id>",
+        "outcome": "denied",
+        "decision_reason": "Not covered by the plan.",
+        "internal_note": "Benefit exclusion."
+      }
+    ]
+  }'
+```
+
+A denial requires `decision_reason`, which is visible to members and providers.
+`internal_note` is stored for reviewers and admins and never appears in member or
+provider responses. The request becomes `approved`, `denied`, or
+`partially_approved` based on the procedure outcomes, and the active assignment
+is closed.
+
+Admins can assign an unclaimed request or reassign one that is already in review:
+
+```sh
+curl -s -X POST http://localhost:8000/v1/admin/requests/<request-id>/assignment \
+  -H "Authorization: Bearer <admin-token>" \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "reviewer_id": "<reviewer-id>",
+    "override_reason": "Original reviewer is on leave."
+  }'
+```
+
+`override_reason` is required when a request already has an active assignment.
+Admins cannot assign a conflicted or inactive reviewer, and cannot change a
+request after a final decision. Admins may also submit decisions directly; those
+decisions are recorded in the audit trail with `admin_override: true` and close
+any active reviewer assignment.
 
 ### Roles and permissions
 
@@ -317,7 +393,7 @@ PostgreSQL           storage
 - **Timezones:** all persisted timestamps are timezone-aware UTC. The practice
   timezone is data used to interpret the date of service, not a storage concern.
 - **Request numbers:** human-readable numbers are stored separately from the
-  internal UUID; generation is added with submission in Phase 2.
+  internal UUID and generated from a PostgreSQL sequence as `PA-{year}-{seq}`.
 - **No retro review:** requests for past dates of service are rejected rather
   than routed elsewhere.
 - **Submission window:** the 365-day limit is inclusive; a request exactly 365
@@ -330,5 +406,24 @@ PostgreSQL           storage
 - **Redaction:** member responses never include clinical notes. Provider
   responses include the note the office submitted. Reviewer internal notes are
   never serialized by member or provider endpoints.
+- **Queue pagination:** the reviewer queue uses an opaque cursor over
+  `(submitted_at, id)` instead of an offset so new submissions cannot shift a
+  reviewer's place. Admin listing keeps offset pagination because it is an
+  oversight view rather than a work queue.
+- **One active assignment:** a request may have many historical assignments but
+  at most one with `ended_at IS NULL`, enforced by a partial unique index and a
+  row lock during claim and assignment.
+- **Decision scope:** a decision submission must cover every procedure exactly
+  once. This keeps the request status a deterministic summary of its procedures
+  and avoids partially decided requests.
+- **Finality:** `approved`, `partially_approved`, and `denied` are terminal in
+  the MVP. Corrections or appeals would be new requests.
+- **Admin override:** admins are operationally omnipotent but still subject to
+  finality, conflict-of-interest, and reviewer-eligibility invariants. Their
+  decisions and assignments carry `admin_override` or override-reason details in
+  the audit trail.
+- **Idempotency:** not implemented in the MVP. Retrying a decision or assignment
+  can return a conflict; partner-facing idempotency keys are deferred to
+  hardening.
 
 

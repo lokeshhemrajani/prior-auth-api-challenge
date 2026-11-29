@@ -15,11 +15,15 @@ from app.db.models import (
 from app.schemas.requests import (
     CoverageView,
     DecisionView,
+    InternalDecisionView,
     MemberView,
     PracticeView,
     ProcedureView,
+    QueueItem,
     RequestDetail,
     RequestSummary,
+    ReviewProcedureView,
+    ReviewRequestDetail,
 )
 
 
@@ -130,5 +134,90 @@ def request_detail(
             timezone=request.practice.timezone,
         ),
         coverage=coverage,
+        clinical_note=note.body if include_clinical_note and note is not None else None,
+    )
+
+
+def queue_item(request: PriorAuthRequest) -> QueueItem:
+    return QueueItem(
+        id=request.id,
+        request_number=request.request_number,
+        submitted_at=request.submitted_at,
+        date_of_service=request.date_of_service,
+        diagnosis_code=request.diagnosis_code,
+        member=MemberView(
+            id=request.member.id,
+            member_number=request.member.member_number,
+            first_name=request.member.first_name,
+            last_name=request.member.last_name,
+        ),
+        practice=PracticeView(
+            id=request.practice.id,
+            name=request.practice.name,
+            timezone=request.practice.timezone,
+        ),
+        procedures=[
+            procedure_view(procedure)
+            for procedure in sorted(request.procedures, key=lambda item: item.code)
+        ],
+    )
+
+
+def review_procedure_view(procedure: RequestedProcedure) -> ReviewProcedureView:
+    decision = None
+    if procedure.decision is not None:
+        decision = InternalDecisionView(
+            outcome=procedure.decision.outcome,
+            decision_reason=procedure.decision.decision_reason,
+            internal_note=procedure.decision.internal_note,
+            decided_by_user_id=procedure.decision.decided_by_user_id,
+            decided_at=procedure.decision.decided_at,
+        )
+    return ReviewProcedureView(
+        id=procedure.id,
+        code_system=procedure.code_system,
+        code=procedure.code,
+        description=procedure.description,
+        units=procedure.units,
+        decision=decision,
+    )
+
+
+def review_request_detail(
+    request: PriorAuthRequest, *, include_clinical_note: bool = True
+) -> ReviewRequestDetail:
+    coverage = None
+    if request.coverage is not None:
+        coverage = CoverageView(
+            plan_name=request.coverage.plan.name,
+            payer_name=request.coverage.plan.payer.name,
+            effective_date=request.coverage.effective_date,
+            termination_date=request.coverage.termination_date,
+        )
+
+    note = request.clinical_note
+    return ReviewRequestDetail(
+        id=request.id,
+        request_number=request.request_number,
+        status=request.status,
+        diagnosis_code=request.diagnosis_code,
+        date_of_service=request.date_of_service,
+        submitted_at=request.submitted_at,
+        member=MemberView(
+            id=request.member.id,
+            member_number=request.member.member_number,
+            first_name=request.member.first_name,
+            last_name=request.member.last_name,
+        ),
+        practice=PracticeView(
+            id=request.practice.id,
+            name=request.practice.name,
+            timezone=request.practice.timezone,
+        ),
+        coverage=coverage,
+        procedures=[
+            review_procedure_view(procedure)
+            for procedure in sorted(request.procedures, key=lambda item: item.code)
+        ],
         clinical_note=note.body if include_clinical_note and note is not None else None,
     )

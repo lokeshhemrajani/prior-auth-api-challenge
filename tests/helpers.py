@@ -5,6 +5,8 @@ from sqlalchemy.orm import Session
 
 from app.auth.dependencies import Principal
 from app.auth.permissions import permissions_for
+from app.auth.tokens import create_token
+from app.config import get_settings
 from app.db.models import (
     Coverage,
     Member,
@@ -12,9 +14,10 @@ from app.db.models import (
     Payer,
     Plan,
     Practice,
+    ReviewerProfile,
     User,
 )
-from app.domain.enums import UserRole
+from app.domain.enums import ClinicianType, UserRole
 
 
 def make_practice(
@@ -125,3 +128,30 @@ def principal_for(
         member_id=member_id,
         permissions=permissions_for(user.role),
     )
+
+
+def auth_headers(user: User) -> dict[str, str]:
+    token = create_token(
+        subject=user.identity_subject,
+        role=user.role,
+        secret=get_settings().auth_secret,
+    )
+    return {"Authorization": f"Bearer {token}"}
+
+
+def make_reviewer(
+    db: Session,
+    *,
+    subject: str,
+    clinician_type: ClinicianType = ClinicianType.NURSE,
+) -> User:
+    user = make_user(db, role=UserRole.REVIEWER, subject=subject)
+    db.add(
+        ReviewerProfile(
+            user_id=user.id,
+            clinician_type=clinician_type,
+            license_number=f"LIC-{subject}",
+        )
+    )
+    db.flush()
+    return user

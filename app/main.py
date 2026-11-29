@@ -5,7 +5,7 @@ from typing import Any
 from fastapi import FastAPI
 from fastapi.openapi.utils import get_openapi
 
-from app.api.routes import dev, health, me, requests
+from app.api.routes import admin, dev, health, me, requests, review
 from app.config import get_settings
 from app.db.session import engine
 from app.errors import ProblemDetail, register_exception_handlers
@@ -45,6 +45,8 @@ def create_app() -> FastAPI:
     app.include_router(me.router)
     app.include_router(dev.router)
     app.include_router(requests.router)
+    app.include_router(review.router)
+    app.include_router(admin.router)
 
     def custom_openapi() -> dict[str, Any]:
         if app.openapi_schema is not None:
