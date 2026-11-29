@@ -1,6 +1,6 @@
 import uuid
 from dataclasses import dataclass
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 
 import pytest
 from fastapi.testclient import TestClient
@@ -333,7 +333,9 @@ def test_approval_closes_assignment_and_is_visible_to_member(
 
     assert response.status_code == 200, response.text
     body = response.json()
-    assert body["status"] == "approved"
+    assert body["status"] == "decided"
+    assert body["decided_by_user_id"] == str(world.reviewer.id)
+    assert body["decided_at"] is not None
     assert all(
         item["decision"]["outcome"] == "approved" for item in body["procedures"]
     )
@@ -367,7 +369,7 @@ def test_approval_closes_assignment_and_is_visible_to_member(
     )
     assert member_detail.status_code == 200
     member_body = member_detail.json()
-    assert member_body["status"] == "approved"
+    assert member_body["status"] == "decided"
     assert member_body["clinical_note"] is None
     assert all(
         item["decision"]["outcome"] == "approved"
@@ -409,7 +411,7 @@ def test_partial_approval_and_denial_reason_visible(
         headers=auth_headers(world.reviewer),
     )
     assert response.status_code == 200
-    assert response.json()["status"] == "partially_approved"
+    assert response.json()["status"] == "decided"
 
     member_detail = api_client.get(
         f"/v1/me/requests/{world.request.id}",
@@ -688,7 +690,7 @@ def test_admin_can_decide_without_an_assignment(
     )
 
     assert response.status_code == 200, response.text
-    assert response.json()["status"] == "approved"
+    assert response.json()["status"] == "decided"
 
     audit = db.scalar(
         select(AuditEvent).where(
@@ -793,3 +795,228 @@ def test_non_admin_cannot_use_admin_endpoints(
         headers=auth_headers(world.reviewer),
     )
     assert assignment.status_code == 403
+
+
+def test_request_decider_is_attributed(
+    api_client: TestClient, world: World, db: Session
+) -> None:
+    db.refresh(world.request)
+    assert world.request.decided_at is None
+    assert world.request.decided_by_user_id is None
+
+    claim(api_client, world, world.request.id)
+    response = api_client.post(
+        f"/v1/review/requests/{world.request.id}/decisions",
+        json=decision_payload(world.request),
+        headers=auth_headers(world.reviewer),
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert body["status"] == "decided"
+    assert body["decided_by_user_id"] == str(world.reviewer.id)
+    assert body["decided_at"] is not None
+
+    db.refresh(world.request)
+    assert world.request.decided_by_user_id == world.reviewer.id
+    assert world.request.decided_at is not None
+
+
+def test_reviewer_loses_access_after_decision(
+    api_client: TestClient, world: World
+) -> None:
+    claim(api_client, world, world.request.id)
+    decided = api_client.post(
+        f"/v1/review/requests/{world.request.id}/decisions",
+        json=decision_payload(world.request),
+        headers=auth_headers(world.reviewer),
+    )
+    assert decided.status_code == 200
+
+    reviewer_view = api_client.get(
+        f"/v1/review/requests/{world.request.id}",
+        headers=auth_headers(world.reviewer),
+    )
+    assert reviewer_view.status_code == 404
+
+    admin_view = api_client.get(
+        f"/v1/review/requests/{world.request.id}",
+        headers=auth_headers(world.admin),
+    )
+    assert admin_view.status_code == 200
+
+
+def test_audit_trail_contains_workflow_events(
+    api_client: TestClient, world: World
+) -> None:
+    claim(api_client, world, world.request.id)
+    decided = api_client.post(
+        f"/v1/review/requests/{world.request.id}/decisions",
+        json=decision_payload(world.request),
+        headers=auth_headers(world.reviewer),
+    )
+    assert decided.status_code == 200
+
+    response = api_client.get(
+        f"/v1/admin/requests/{world.request.id}/audit",
+        headers=auth_headers(world.admin),
+    )
+    assert response.status_code == 200, response.text
+    items = response.json()["items"]
+    assert [item["action"] for item in items] == [
+        "request.submitted",
+        "request.claimed",
+        "request.decided",
+    ]
+    assert all(item["actor"] is not None for item in items)
+    assert items[-1]["actor"]["id"] == str(world.reviewer.id)
+    assert items[-1]["actor"]["role"] == "reviewer"
+    assert items[-1]["details"]["request_status"] == "decided"
+    assert items[-1]["details"]["decided_by_user_id"] == str(world.reviewer.id)
+    assert "Persistent asthma." not in response.text
+
+
+def test_audit_trail_contains_reassignment(
+    api_client: TestClient, world: World
+) -> None:
+    claim(api_client, world, world.request.id)
+    reassigned = api_client.post(
+        f"/v1/admin/requests/{world.request.id}/assignment",
+        json={
+            "reviewer_id": str(world.other_reviewer.id),
+            "override_reason": "Original reviewer is on leave.",
+        },
+        headers=auth_headers(world.admin),
+    )
+    assert reassigned.status_code == 200
+
+    response = api_client.get(
+        f"/v1/admin/requests/{world.request.id}/audit",
+        headers=auth_headers(world.admin),
+    )
+    assert response.status_code == 200
+    items = response.json()["items"]
+    reassignment = next(
+        item for item in items if item["action"] == "request.reassigned"
+    )
+    assert reassignment["details"]["override_reason"] == (
+        "Original reviewer is on leave."
+    )
+    assert reassignment["details"]["reviewer_id"] == str(world.other_reviewer.id)
+
+
+def test_audit_trail_is_admin_only(
+    api_client: TestClient, world: World
+) -> None:
+    for user in (world.member_user, world.provider, world.reviewer):
+        response = api_client.get(
+            f"/v1/admin/requests/{world.request.id}/audit",
+            headers=auth_headers(user),
+        )
+        assert response.status_code == 403
+
+    missing = api_client.get(
+        f"/v1/admin/requests/{uuid.uuid4()}/audit",
+        headers=auth_headers(world.admin),
+    )
+    assert missing.status_code == 404
+
+
+def test_admin_can_lookup_request_by_number(
+    api_client: TestClient, world: World
+) -> None:
+    response = api_client.get(
+        f"/v1/admin/requests?request_number={world.request.request_number}",
+        headers=auth_headers(world.admin),
+    )
+    assert response.status_code == 200
+    assert [item["id"] for item in response.json()["items"]] == [
+        str(world.request.id)
+    ]
+
+    missing = api_client.get(
+        "/v1/admin/requests?request_number=PA-1999-999999",
+        headers=auth_headers(world.admin),
+    )
+    assert missing.status_code == 200
+    assert missing.json()["items"] == []
+
+
+def test_submission_attempt_records_acceptance(
+    api_client: TestClient, world: World
+) -> None:
+    response = api_client.post(
+        "/v1/requests",
+        json={
+            "member_id": str(world.member.id),
+            "diagnosis_code": "J45.909",
+            "date_of_service": (date.today() + timedelta(days=30)).isoformat(),
+            "procedures": [
+                {"code_system": "cpt", "code": "99213", "units": 1}
+            ],
+            "clinical_note": "Accepted submission.",
+        },
+        headers=auth_headers(world.provider),
+    )
+    assert response.status_code == 201, response.text
+    request = response.json()
+
+    attempts = api_client.get(
+        f"/v1/admin/submission-attempts?request_number={request['request_number']}",
+        headers=auth_headers(world.admin),
+    )
+    assert attempts.status_code == 200
+    items = attempts.json()["items"]
+    assert len(items) == 1
+    assert items[0]["outcome"] == "accepted"
+    assert items[0]["request_id"] == request["id"]
+    assert items[0]["request_number"] == request["request_number"]
+    assert items[0]["clinical_note_present"] is True
+    assert items[0]["errors"] is None
+
+
+def test_submission_attempt_records_rejection_by_correlation_id(
+    api_client: TestClient, world: World
+) -> None:
+    correlation_id = "support-rejection-1"
+    response = api_client.post(
+        "/v1/requests",
+        json={
+            "member_id": str(world.member.id),
+            "diagnosis_code": "J45.909",
+            "date_of_service": (date.today() - timedelta(days=1)).isoformat(),
+            "procedures": [
+                {"code_system": "cpt", "code": "99213", "units": 1}
+            ],
+            "clinical_note": "Rejected submission.",
+        },
+        headers={
+            **auth_headers(world.provider),
+            "X-Correlation-ID": correlation_id,
+        },
+    )
+    assert response.status_code == 422
+    assert response.headers["X-Correlation-ID"] == correlation_id
+
+    attempts = api_client.get(
+        f"/v1/admin/submission-attempts?correlation_id={correlation_id}",
+        headers=auth_headers(world.admin),
+    )
+    assert attempts.status_code == 200
+    items = attempts.json()["items"]
+    assert len(items) == 1
+    assert items[0]["outcome"] == "rejected"
+    assert items[0]["correlation_id"] == correlation_id
+    assert items[0]["request_id"] is None
+    assert items[0]["clinical_note_present"] is True
+    codes = {error["code"] for error in items[0]["errors"]}
+    assert "date_of_service_in_past" in codes
+
+
+def test_submission_attempts_are_admin_only(
+    api_client: TestClient, world: World
+) -> None:
+    response = api_client.get(
+        "/v1/admin/submission-attempts",
+        headers=auth_headers(world.reviewer),
+    )
+    assert response.status_code == 403

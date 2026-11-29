@@ -46,6 +46,7 @@ from app.domain.enums import (
     DecisionOutcome,
     ProcedureCodeSystem,
     RequestStatus,
+    SubmissionAttemptOutcome,
     UserRole,
 )
 
@@ -290,6 +291,9 @@ class PriorAuthRequest(Base):
         DateTime(timezone=True), default=utcnow, server_default=func.now(), index=True
     )
     decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    decided_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("users.id", ondelete="RESTRICT"), nullable=True, index=True
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, server_default=func.now()
     )
@@ -299,6 +303,7 @@ class PriorAuthRequest(Base):
     submitted_by: Mapped[User] = relationship(
         back_populates="submitted_requests", foreign_keys=[submitted_by_user_id]
     )
+    decided_by: Mapped[User | None] = relationship(foreign_keys=[decided_by_user_id])
     coverage: Mapped[Coverage | None] = relationship(back_populates="requests")
     procedures: Mapped[list[RequestedProcedure]] = relationship(
         back_populates="request", cascade="all, delete-orphan"
@@ -313,9 +318,19 @@ class PriorAuthRequest(Base):
         back_populates="request", cascade="all, delete-orphan"
     )
     audit_events: Mapped[list[AuditEvent]] = relationship(back_populates="request")
+    submission_attempts: Mapped[list[SubmissionAttempt]] = relationship(
+        back_populates="request"
+    )
 
     __table_args__ = (
         Index("ix_prior_auth_requests_queue", "status", "submitted_at", "id"),
+        CheckConstraint(
+            "(status = 'decided' AND decided_at IS NOT NULL "
+            "AND decided_by_user_id IS NOT NULL) OR "
+            "(status <> 'decided' AND decided_at IS NULL "
+            "AND decided_by_user_id IS NULL)",
+            name="decided_fields",
+        ),
     )
 
     @property
@@ -323,11 +338,7 @@ class PriorAuthRequest(Base):
         return next((item for item in self.assignments if item.ended_at is None), None)
 
     def is_final(self) -> bool:
-        return self.status in {
-            RequestStatus.APPROVED,
-            RequestStatus.PARTIALLY_APPROVED,
-            RequestStatus.DENIED,
-        }
+        return self.status == RequestStatus.DECIDED
 
 
 class RequestedProcedure(Base):
@@ -468,3 +479,50 @@ class AuditEvent(Base):
 
     request: Mapped[PriorAuthRequest | None] = relationship(back_populates="audit_events")
     actor: Mapped[User | None] = relationship()
+
+
+class SubmissionAttempt(Base):
+    __tablename__ = "submission_attempts"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    correlation_id: Mapped[str | None] = mapped_column(
+        String(64), nullable=True, index=True
+    )
+    outcome: Mapped[SubmissionAttemptOutcome] = mapped_column(
+        _enum(SubmissionAttemptOutcome, "submission_attempt_outcome"), index=True
+    )
+    request_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("prior_auth_requests.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    request_number: Mapped[str | None] = mapped_column(
+        String(32), nullable=True, index=True
+    )
+    actor_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    practice_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("practices.id", ondelete="SET NULL"), nullable=True
+    )
+    member_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, nullable=True, index=True
+    )
+    date_of_service: Mapped[date | None] = mapped_column(Date, nullable=True)
+    diagnosis_code: Mapped[str | None] = mapped_column(String(10), nullable=True)
+    procedures: Mapped[list[dict[str, Any]]] = mapped_column(JSON_TYPE, default=list)
+    clinical_note_present: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=text("false")
+    )
+    errors: Mapped[list[dict[str, Any]] | None] = mapped_column(
+        JSON_TYPE, nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, server_default=func.now(), index=True
+    )
+
+    request: Mapped[PriorAuthRequest | None] = relationship(
+        back_populates="submission_attempts"
+    )
+    actor: Mapped[User | None] = relationship()
+    practice: Mapped[Practice | None] = relationship()

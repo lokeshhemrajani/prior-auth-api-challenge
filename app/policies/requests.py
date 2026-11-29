@@ -53,7 +53,9 @@ def can_read_request(principal: Principal, request: PriorAuthRequest) -> bool:
     ):
         return True
     return principal.has(Permission.REQUESTS_READ_ASSIGNED) and any(
-        assignment.reviewer_id == principal.user_id for assignment in request.assignments
+        assignment.reviewer_id == principal.user_id
+        and assignment.ended_at is None
+        for assignment in request.assignments
     )
 
 

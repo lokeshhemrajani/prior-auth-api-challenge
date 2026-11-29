@@ -19,7 +19,6 @@ from app.db.models import (
 from app.domain.enums import (
     AssignmentEndReason,
     AuditAction,
-    DecisionOutcome,
     RequestStatus,
     UserRole,
 )
@@ -363,7 +362,6 @@ def decide_request(
         )
 
     decided_at = now or datetime.now(UTC)
-    outcomes: list[DecisionOutcome] = []
     decision_details: list[dict[str, object]] = []
     for item in payload.decisions:
         procedure = by_id[item.request_procedure_id]
@@ -377,7 +375,6 @@ def decide_request(
             decided_at=decided_at,
         )
         db.add(decision)
-        outcomes.append(item.outcome)
         decision_details.append(
             {
                 "request_procedure_id": str(procedure.id),
@@ -388,13 +385,9 @@ def decide_request(
             }
         )
 
-    if all(outcome == DecisionOutcome.APPROVED for outcome in outcomes):
-        request.status = RequestStatus.APPROVED
-    elif all(outcome == DecisionOutcome.DENIED for outcome in outcomes):
-        request.status = RequestStatus.DENIED
-    else:
-        request.status = RequestStatus.PARTIALLY_APPROVED
+    request.status = RequestStatus.DECIDED
     request.decided_at = decided_at
+    request.decided_by_user_id = principal.user_id
 
     active = request.active_assignment
     assigned_reviewer_id = active.reviewer_id if active is not None else None
@@ -414,6 +407,7 @@ def decide_request(
             action=AuditAction.REQUEST_DECIDED.value,
             details={
                 "request_status": request.status.value,
+                "decided_by_user_id": str(principal.user_id),
                 "actor_role": principal.role.value,
                 "admin_override": principal.role == UserRole.ADMIN,
                 "assigned_reviewer_id": str(assigned_reviewer_id)

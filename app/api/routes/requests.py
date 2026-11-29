@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 from app.auth.dependencies import Principal, require_permission
 from app.auth.permissions import Permission
 from app.db.session import get_db
+from app.domain.enums import SubmissionAttemptOutcome
 from app.errors import error_responses, workflow_response
 from app.policies.requests import can_read_request
 from app.schemas.requests import (
@@ -29,6 +30,7 @@ from app.services.submission import (
     ValidationIssue,
     submit_request,
 )
+from app.services.submission_attempts import record_submission_attempt
 
 logger = logging.getLogger(__name__)
 
@@ -93,6 +95,21 @@ def create_request(
     try:
         request = submit_request(db, principal, payload)
     except SubmissionRejected as exc:
+        record_submission_attempt(
+            db,
+            principal,
+            payload,
+            outcome=SubmissionAttemptOutcome.REJECTED,
+            errors=[
+                {
+                    "field": issue.field,
+                    "code": issue.code,
+                    "message": issue.message,
+                }
+                for issue in exc.issues
+            ],
+        )
+        db.commit()
         _log_rejection(principal, payload, exc.issues)
         return workflow_response(exc)
 

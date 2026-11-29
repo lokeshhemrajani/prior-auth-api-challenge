@@ -18,20 +18,21 @@ class ClinicianType(StrEnum):
 class RequestStatus(StrEnum):
     SUBMITTED = "submitted"
     IN_REVIEW = "in_review"
-    APPROVED = "approved"
-    PARTIALLY_APPROVED = "partially_approved"
-    DENIED = "denied"
+    DECIDED = "decided"
 
 
 OPEN_REQUEST_STATUSES = frozenset({RequestStatus.SUBMITTED, RequestStatus.IN_REVIEW})
-FINAL_REQUEST_STATUSES = frozenset(
-    {RequestStatus.APPROVED, RequestStatus.PARTIALLY_APPROVED, RequestStatus.DENIED}
-)
+FINAL_REQUEST_STATUSES = frozenset({RequestStatus.DECIDED})
 
 
 class DecisionOutcome(StrEnum):
     APPROVED = "approved"
     DENIED = "denied"
+
+
+class SubmissionAttemptOutcome(StrEnum):
+    ACCEPTED = "accepted"
+    REJECTED = "rejected"
 
 
 class ProcedureCodeSystem(StrEnum):

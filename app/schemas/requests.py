@@ -3,7 +3,7 @@
 import re
 import uuid
 from datetime import date, datetime
-from typing import Self
+from typing import Any, Self
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
@@ -11,6 +11,8 @@ from app.domain.enums import (
     DecisionOutcome,
     ProcedureCodeSystem,
     RequestStatus,
+    SubmissionAttemptOutcome,
+    UserRole,
 )
 
 ICD10_PATTERN = re.compile(r"^[A-Z][0-9][A-Z0-9](?:\.[A-Z0-9]{1,4})?$")
@@ -226,8 +228,56 @@ class ReviewRequestDetail(BaseModel):
     diagnosis_code: str
     date_of_service: date
     submitted_at: datetime
+    decided_at: datetime | None
+    decided_by_user_id: uuid.UUID | None
     member: MemberView
     practice: PracticeView
     coverage: CoverageView | None
     procedures: list[ReviewProcedureView]
     clinical_note: str | None
+
+
+class AuditActorView(BaseModel):
+    id: uuid.UUID
+    display_name: str
+    role: UserRole
+
+
+class AuditEventView(BaseModel):
+    id: uuid.UUID
+    action: str
+    actor: AuditActorView | None
+    occurred_at: datetime
+    correlation_id: str | None
+    details: dict[str, Any]
+
+
+class AuditEventPage(BaseModel):
+    items: list[AuditEventView]
+    limit: int
+    offset: int
+    has_more: bool
+
+
+class SubmissionAttemptView(BaseModel):
+    id: uuid.UUID
+    correlation_id: str | None
+    outcome: SubmissionAttemptOutcome
+    request_id: uuid.UUID | None
+    request_number: str | None
+    actor_user_id: uuid.UUID | None
+    practice_id: uuid.UUID | None
+    member_id: uuid.UUID | None
+    date_of_service: date | None
+    diagnosis_code: str | None
+    procedures: list[dict[str, Any]]
+    clinical_note_present: bool
+    errors: list[dict[str, Any]] | None
+    created_at: datetime
+
+
+class SubmissionAttemptPage(BaseModel):
+    items: list[SubmissionAttemptView]
+    limit: int
+    offset: int
+    has_more: bool

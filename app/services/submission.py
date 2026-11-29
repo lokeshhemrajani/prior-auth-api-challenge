@@ -1,8 +1,9 @@
 """Request submission and filing-time validation.
 
 Validation deliberately collects every error before returning so an office is
-told everything it needs to fix in one round trip. Rejections are logged with a
-correlation ID rather than persisted as submission attempts.
+told everything it needs to fix in one round trip. Accepted and rejected
+attempts are persisted for support lookup and are also logged with the
+correlation ID returned to the caller.
 """
 
 import uuid
@@ -23,11 +24,12 @@ from app.db.models import (
     PriorAuthRequest,
     RequestedProcedure,
 )
-from app.domain.enums import AuditAction, RequestStatus
+from app.domain.enums import AuditAction, RequestStatus, SubmissionAttemptOutcome
 from app.logging import get_correlation_id
 from app.schemas.requests import RequestCreate
 from app.services.errors import ValidationIssue, WorkflowError
 from app.services.numbers import next_request_number
+from app.services.submission_attempts import record_submission_attempt
 
 SUBMISSION_WINDOW_DAYS = 365
 
@@ -231,6 +233,13 @@ def submit_request(
             },
             correlation_id=get_correlation_id(),
         )
+    )
+    record_submission_attempt(
+        db,
+        principal,
+        payload,
+        outcome=SubmissionAttemptOutcome.ACCEPTED,
+        request=request,
     )
 
     db.flush()

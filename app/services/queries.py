@@ -46,6 +46,7 @@ def list_requests(
     *,
     member_id: uuid.UUID | None = None,
     practice_id: uuid.UUID | None = None,
+    request_number: str | None = None,
     limit: int,
     offset: int,
 ) -> tuple[list[PriorAuthRequest], bool]:
@@ -54,6 +55,8 @@ def list_requests(
         stmt = stmt.where(PriorAuthRequest.member_id == member_id)
     if practice_id is not None:
         stmt = stmt.where(PriorAuthRequest.practice_id == practice_id)
+    if request_number is not None:
+        stmt = stmt.where(PriorAuthRequest.request_number == request_number)
 
     stmt = _with_related(stmt).order_by(
         PriorAuthRequest.submitted_at.desc(), PriorAuthRequest.id.desc()
@@ -203,6 +206,8 @@ def review_request_detail(
         diagnosis_code=request.diagnosis_code,
         date_of_service=request.date_of_service,
         submitted_at=request.submitted_at,
+        decided_at=request.decided_at,
+        decided_by_user_id=request.decided_by_user_id,
         member=MemberView(
             id=request.member.id,
             member_number=request.member.member_number,

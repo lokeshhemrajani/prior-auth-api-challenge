@@ -190,7 +190,7 @@ def test_assigned_reviewer_can_decide(db: Session, world: World) -> None:
 
 
 def test_final_request_cannot_be_decided(db: Session, world: World) -> None:
-    world.request.status = RequestStatus.DENIED
+    world.request.status = RequestStatus.DECIDED
     assert not can_decide_request(db, principal_for(world.admin), world.request)
 
 
