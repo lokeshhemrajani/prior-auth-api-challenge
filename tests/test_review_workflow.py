@@ -983,7 +983,7 @@ def test_submission_attempt_records_rejection_by_correlation_id(
         json={
             "member_id": str(world.member.id),
             "diagnosis_code": "J45.909",
-            "date_of_service": (date.today() - timedelta(days=1)).isoformat(),
+            "date_of_service": (date.today() - timedelta(days=7)).isoformat(),
             "procedures": [
                 {"code_system": "cpt", "code": "99213", "units": 1}
             ],
